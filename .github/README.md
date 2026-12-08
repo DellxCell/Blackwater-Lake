@@ -1,5 +1,3 @@
-<p align="center"><img src="../assets/logo.svg" width="96" alt="Blackwater Lake logo"></p>
-
 # Blackwater Lake
 
 The first ever Custom Survival map for **Black Ops 7 Zombies**, made for **Kronos**.
