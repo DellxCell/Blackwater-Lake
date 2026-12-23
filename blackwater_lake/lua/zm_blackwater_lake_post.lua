@@ -1,4 +1,4 @@
--- Blackwater Lake 1.0 as a Kronos mod (mods/blackwater_lake), without editing
+-- Blackwater Lake 1.1 as a Kronos mod (mods/blackwater_lake), without editing
 -- any Kronos file (Kronos workshop rules: https://github.com/Divity/kronos-data/wiki).
 -- Up to 0.2.133 Blackwater patched four Kronos files (launcher, HUD, and both
 -- Cursed Survival Mayhem allowlists), which the launcher reported as Outdated.
@@ -18,7 +18,11 @@
 --     zone_lakefront (0.3.2: so the loading screen is the lake's); in the match
 --     zm_blackwater_lake_mayhem.gsc sets ashwood only while it runs Kronos'
 --     csm_survival check, then sets the lake again before Survival main.
---     Without the relic the match is plain Cursed Survival at the lake (0.2.109).
+--     1.1: without the relic it is armed the same way with Mayhem off (route
+--     "cursed"), because Kronos saves a Cursed Survival match only when armed.
+--   * Save & Quit (1.1): a lake save has its own file next to Ashes of the
+--     Damned's. zm_blackwater_lake_save.gsc writes it; the save list, Resume and
+--     the lobby are handled here ("blackwater save" below).
 --   * HUD: Kronos' HUD hides the quest tracker (hideQuest). During a Blackwater
 --     match only, while the quest widget is built, the KINDS handler for the
 --     quest widget is skipped, so the native Restore Power tracker stays.
@@ -31,7 +35,7 @@ local C=rawget(G,"CLUA")
 local hash=type(C)=="table" and C.PushXHash or rawget(G,"xhash")
 if type(hash)~="function" then return end
 
-local A={version="1.0",installed=false,logged={},publishing=false,card_sources={},card_titles={}}
+local A={version="1.1",installed=false,logged={},publishing=false,card_sources={},card_titles={}}
 rawset(G,"BLACKWATER_LAKE_MOD",A)
 
 local function log(message)
@@ -60,6 +64,21 @@ local MAP="zm_sat_firefly"
 local POI_KEY,POI,ASHWOOD="0xdddf7dca1a52e591","zone_lakefront","ashwood"
 local ROUTE_KEY="0x4bd1a7c0e93f2b56"
 local CURSED_ASSET="zm_rb_r_mod_survival"
+-- Kronos' save slot setting, and the mode of the save it has for zm_sat_firefly.
+local SLOT_KEY,ASHES_SAVE_KEY="0xa29c4a22748b998f","0x8edb5112575b1bf7"
+local CONTEXT_KEY="0xda1eb79d992f0e28"
+local SAVE_LIST_KEY,SAVE_SLOT="kronos_bo6_var","blackwater_lake"
+-- The words zm_blackwater_lake_save.gsc writes; the power itself is the match's.
+local SAVE_WORDS={survival="zm_rb_survival",survival_power="zm_rb_survival",
+    cursed="zm_rb_r_mod_survival",cursed_power="zm_rb_r_mod_survival"}
+-- Where the Ashes Survival save was made, in the same list, and Kronos' own
+-- Survival locations on this map.
+local ASHES_PLACE,ASHES_MODE="blackwater_ashes","zm_rb_survival"
+local ASHES_PLACES={ashwood=true,zone_farm=true,zone_exit115=true,zone_launchpad=true}
+local SAVE_MODES={zm_rb_survival="Survival",zm_rb_r_mod_survival="Cursed Survival"}
+local SAVE_ROWS={zm_rb_survival=1000000200,zm_rb_r_mod_survival=1000000202}
+local SAVE_TILE="blackwater_lake_save_tile"
+local READY_KEY="blackwater_lake_save_ready"
 local BASE="frontEnd.playlists.category"
 -- The launcher's playlist row fields (its data.fields).
 local FIELDS={"name","desc","mapName","subCategoryName","image","index","minPlayerSize","maxPlayerSize",
@@ -309,32 +328,29 @@ local function lake_prepare(original,csm,request,...)
     end
     local row=ROW_OF[request.id] or request.id
     local chosen,reading=relic_chosen(request.controller)
-    if not chosen then
-        if type(csm.reset)=="function" then pcall(csm.reset) end
-        log("Cursed start "..tostring(row).." without the Mayhem relic ("..reading.."): plain Cursed Survival at the lake")
-        return true
-    end
+    local name="Cursed start "..tostring(row)..(chosen and " with the Mayhem relic" or " without the Mayhem relic ("..reading..")")
     local proxy=copy(request)
     proxy.record={map=request.record.map,poi=ASHWOOD,maxparty=request.record.maxparty}
     local ok,accepted,message=pcall(original,proxy,...)
     if not ok or accepted~=true then
         if type(csm.reset)=="function" then pcall(csm.reset) end
-        log("Cursed start "..tostring(row).." with the Mayhem relic: Kronos refused the Ashwood handoff: "
-            ..tostring(ok and message or accepted))
+        log(name..": Kronos refused the Ashwood handoff: "..tostring(ok and message or accepted))
+        -- Without the relic only Save & Quit needs the handoff; the match can start.
+        if not chosen then return true end
         return false,type(message)=="string" and message or "Blackwater Lake Mayhem handoff failed."
     end
     -- 0.3.2: the POI dvar stays zone_lakefront (lake loading screen); the
     -- gameplay helper sets ashwood only around Kronos' own in-match check.
-    local route_ok,route_note=set_dvar(ROUTE_KEY,"mayhem")
+    local route_ok,route_note=set_dvar(ROUTE_KEY,chosen and "mayhem" or "cursed")
     if not route_ok then
         if type(csm.reset)=="function" then pcall(csm.reset) end
         set_dvar(ROUTE_KEY,"none")
-        log("Cursed start "..tostring(row).." with the Mayhem relic: route dvar not set ("..route_note..")")
+        log(name..": route dvar not set ("..route_note..")")
+        if not chosen then return true end
         return false,"Blackwater Lake Mayhem could not be armed."
     end
-    request.bwl_mayhem=true
-    log("Cursed start "..tostring(row).." with the Mayhem relic: armed as Kronos' Ashwood row "..tostring(request.id)
-        ..", POI stays the lake")
+    request.bwl_mayhem=chosen or nil
+    log(name..": armed as Kronos' Ashwood row "..tostring(request.id)..", POI stays the lake")
     return true
 end
 local function wrap_csm()
@@ -353,6 +369,55 @@ local function wrap_csm()
     once("csmhook","Mayhem prepare wrapped for Blackwater (module version "..tostring(rawget(csm,"version"))..")")
     return true
 end
+function A.refuse_save(message)
+    log(message)
+    local K1=rawget(G,"KRONOS_RETAIL_K1")
+    if type(K1)=="table" and type(K1.saveError)=="function" then K1.saveError(message) end
+    return false
+end
+-- Before the first round is over there is nothing to save. The match script says
+-- when there is, and only once it has taken over the game's save.
+function A.save_refused()
+    local ready=dvar_text(READY_KEY)
+    if ready=="1" then return false end
+    A.refuse_save(ready=="0" and "Blackwater Lake saves at the end of each round. Finish this round first."
+        or "The Blackwater Lake save could not be prepared. The match has not been ended.")
+    return true
+end
+-- Kronos' Cursed Survival save checks in the match that the location setting is
+-- still the one it was armed with, Ashwood, and that the save slot is Ashes'
+-- (a resumed lake match has the lake's). Both read so only from just before the
+-- request until the save; zm_blackwater_lake_save.gsc sets the lake again when
+-- the game saves, or soon after if Kronos refuses.
+local function wrap_csm_save()
+    local csm=rawget(G,"CSM_MAYHEM_P1")
+    local original=type(csm)=="table" and rawget(csm,"requestCheckpointSave")
+    if type(original)~="function" then return false end
+    if original==A.csm_save then return true end
+    local wrapped=function(...)
+        if not lake_match() then return original(...) end
+        if A.save_refused() then return false end
+        if dvar_text(POI_KEY)~=POI then return original(...) end
+        local own=A.own_slot~=nil and A.own_slot()
+        local moved,note=set_dvar(POI_KEY,ASHWOOD)
+        if own then A.write_slot(MAP) end
+        local result=pack(pcall(original,...))
+        local accepted=result[1] and result[2]==true
+        if not accepted then
+            set_dvar(POI_KEY,POI)
+            if own then A.write_slot(SAVE_SLOT) end
+        end
+        log("Cursed Survival save at the lake: requested "..tostring(accepted)..", location handed over "..tostring(moved).." "..note)
+        if not result[1] then error(result[2],0) end
+        return unpack(result,2,result.n)
+    end
+    rawset(csm,"requestCheckpointSave",wrapped)
+    A.csm_save=wrapped
+    once("csmsave","Cursed Survival save request wrapped for Blackwater")
+    return true
+end
+A.wrap_csm_save=wrap_csm_save
+pcall(wrap_csm_save)
 A.wrap_csm=wrap_csm
 pcall(wrap_csm)
 -- Every start clears a route left from an earlier start.
@@ -365,6 +430,296 @@ local function clear_route(why)
 end
 A.clear_route=clear_route
 -- [blackwater mayhem end]
+
+-- [blackwater save begin]
+-- Kronos keeps one saved game per map, in the file its save slot setting names.
+-- A lake save has its own: kronos/saves/blackwater_lake.json, next to Ashes of
+-- the Damned's zm_sat_firefly.json (zm_blackwater_lake_save.gsc). Kronos' menus
+-- only know the slots of its own maps, so the dvar getter answers Ashes' slot for
+-- ours, and Kronos' save checks and saved-game start work as they are. The lake
+-- save is listed from "blackwater_lake=<word>" in kronos_bo6_var, which Kronos
+-- keeps through a restart. Ashes' own save is never read or written here.
+-- One thing is added for it: Kronos does not know where a Survival save was made.
+-- It starts the location at "null" with every launch of the game, and a Survival
+-- match without one has no spawn and falls back to the menus. The location is
+-- remembered when an Ashes Survival match is saved, and set again on Resume.
+local save_getters=setmetatable({},{__mode="k"})
+local raw_get,raw_set,slot_dvar
+-- The mode of the lake save while Kronos starts it: Kronos checks that Ashes'
+-- slot holds the mode it starts, whether there is an Ashes save or not. Its own
+-- list (listing) is still made from what is really there.
+local resuming,listing=nil,false
+local function expected_mode()
+    if listing then return nil end
+    if resuming then return resuming end
+    local K1=rawget(G,"KRONOS_RETAIL_K1")
+    local request=type(K1)=="table" and rawget(K1,"nativeResume")
+    if type(request)=="table" and request.bwl_lake==true then return request.gt end
+end
+local function hook_save_slot()
+    if raw_get then return true end
+    local dvars=rawget(G,"Dvar")
+    local get,key=slot(dvars,"0x254084d7ca2317bb")
+    if type(get)~="function" then get,key=slot(dvars,"GetDvarString") end
+    local set=slot(dvars,"0x1e3cb005036e0c0f") or slot(dvars,"SetDvarString")
+    local push=type(C)=="table" and C.PushXHashDvar
+    if type(get)~="function" or type(set)~="function" or type(push)~="function" then return false end
+    local slot_key,ashes_key=push(SLOT_KEY),push(ASHES_SAVE_KEY)
+    if slot_key==nil or ashes_key==nil then return false end
+    local function normalize(name,original)
+        if save_getters[original] then return end
+        local function normalized(dvar,...)
+            if dvar==ashes_key then
+                local mode=expected_mode()
+                if mode then return mode end
+            end
+            local value=original(dvar,...)
+            if dvar==slot_key and value==SAVE_SLOT then return MAP end
+            return value
+        end
+        save_getters[normalized]=original
+        rawset(dvars,name,normalized)
+    end
+    normalize(key,get)
+    local alias=rawget(dvars,"GetDvarString")
+    if key~="GetDvarString" and type(alias)=="function" then normalize("GetDvarString",alias) end
+    raw_get,raw_set,slot_dvar=get,set,slot_key
+    return true
+end
+-- Whether the slot really is the lake's, and the way to change it.
+function A.own_slot()
+    if not raw_get then return false end
+    local ok,value=pcall(raw_get,slot_dvar)
+    return ok and value==SAVE_SLOT
+end
+function A.write_slot(value)
+    if not raw_set then return false end
+    pcall(raw_set,slot_dvar,value)
+    local ok,now=pcall(raw_get,slot_dvar)
+    return ok and now==value
+end
+-- The mode of the lake save, and its word in Kronos' list; nil without a save.
+local function saved_lake()
+    for name,word in string.gmatch(dvar_text(SAVE_LIST_KEY) or "","([^;=]+)=([^;]*)") do
+        if name==SAVE_SLOT then
+            local mode=SAVE_WORDS[word]
+            return mode,mode and word or nil
+        end
+    end
+end
+A.saved_lake=saved_lake
+local function ashes_place()
+    for name,place in string.gmatch(dvar_text(SAVE_LIST_KEY) or "","([^;=]+)=([^;]*)") do
+        if name==ASHES_PLACE then return ASHES_PLACES[place] and place or nil end
+    end
+end
+A.ashes_place=ashes_place
+-- Our entry last: Kronos cuts a full list from the front. The others stay.
+local function keep_listed(own,word)
+    local text,out=dvar_text(SAVE_LIST_KEY) or "",{}
+    for entry in string.gmatch(text,"[^;]+") do
+        if string.match(entry,"^([^=]*)=")~=own then out[#out+1]=entry end
+    end
+    out[#out+1]=own.."="..word
+    local moved=table.concat(out,";")..";"
+    local push=type(C)=="table" and C.PushXHashDvar
+    if moved~=text and raw_set and type(push)=="function" then pcall(raw_set,push(SAVE_LIST_KEY),moved) end
+end
+local function save_picture(stem)
+    local push=type(C)=="table" and C.PushXHashAsset
+    if type(push)~="function" then return nil end
+    local ok,value=pcall(push,stem)
+    if ok then return value end
+end
+-- The row and its two pictures, as the user confirmed them in 0.2.45-0.2.48.
+-- Kronos checks a row's mode against Ashes' slot before it selects or starts
+-- it; this row always says what that check reads.
+local function lake_save_row(mode)
+    local launcher=rawget(G,"LUMEN_ZM_LOCAL_START")
+    local resolve=type(launcher)=="table" and launcher.resolveSavedGame
+    if type(resolve)~="function" then return nil end
+    local ok,record=pcall(resolve,MAP,mode)
+    if not ok or type(record)~="table" then return nil end
+    record=copy(record);record.label=SAVE_MODES[mode]
+    local pictures={icon=save_picture(SAVE_TILE),background=save_picture(IMAGE)}
+    return setmetatable({map=MAP,record=record,label=TITLE.." - "..record.label,bwl_lake=mode},{
+        __index=function(_,key)
+            if key=="gt" then return tostring(dvar_text(ASHES_SAVE_KEY)) end
+            return pictures[key]
+        end,
+        -- Kronos writes both pictures from the Ashes card after it has the rows.
+        __newindex=function(row,key,value)
+            if pictures[key]==nil then rawset(row,key,value) end
+        end})
+end
+-- Kronos' resume does not apply the launcher's match settings. Two of them make
+-- a lake start what it is: the Rampage Inducer is on, and the Ashes quest flags,
+-- which Kronos' resume command turns on, are off.
+local function set_command(key,value) return "set #x3"..string.sub(key,3).." "..value..";" end
+local RAMPAGE_KEY="0x54d97c81fc15dc50"
+local LAKE_SETTINGS=set_command(POI_KEY,POI)..set_command(RAMPAGE_KEY,"1")
+-- A dvar's hash in the console spelling the launcher uses for every setting.
+local function console_name(name)
+    local push=type(C)=="table" and C.PushXHashDvar
+    local ok,value=pcall(push,name)
+    local text=ok and string.lower(tostring(value)) or ""
+    local hex=string.match(text,"#x%d(%x+)") or string.match(text,"0x(%x+)")
+    if hex and #hex<=16 then return "#x3"..string.rep("0",16-#hex)..hex end
+end
+local function lake_command(prefix)
+    -- Kronos writes the quest flags by plain name; a script may not see those.
+    prefix=string.gsub(prefix,"set ([%w_]+) 1;",function(name)
+        if string.sub(name,1,7)~="enable_" and name~="skip_zm_rh_validation" then return nil end
+        return "set "..(console_name(name) or name).." 0;"
+    end)
+    -- Both again after the launch, as Kronos' own Survival starts do for the
+    -- location: the launch may reset the game's own settings.
+    return prefix..LAKE_SETTINGS..set_command(ROUTE_KEY,"resume").."xpartygo;"..LAKE_SETTINGS
+end
+-- The place of the save, before and after the launch as in lake_command, with the
+-- Rampage Inducer on as in every Survival start of the launcher. Without a place:
+-- what an earlier lake match in this session left set goes back to Kronos' defaults.
+local function ashes_command(prefix,place)
+    local set,after,route="","",dvar_text(ROUTE_KEY)
+    if place then
+        set=set_command(POI_KEY,place)..set_command(RAMPAGE_KEY,"1")
+        after=";"..set
+    elseif dvar_text(POI_KEY)==POI then
+        set=set_command(POI_KEY,"null")..set_command(RAMPAGE_KEY,"0")
+    end
+    if route~=nil and route~="" and route~="none" then set=set..set_command(ROUTE_KEY,"none") end
+    if set=="" then return nil end
+    return prefix..set.."xpartygo"..after
+end
+local function install_saves()
+    local K1=rawget(G,"KRONOS_RETAIL_K1")
+    if type(K1)~="table" or A.save_owner==K1 or type(rawget(K1,"savedEntries"))~="function"
+        or type(rawget(K1,"resumeEntry"))~="function" or type(rawget(K1,"dispatchSave"))~="function" then return false end
+    if not hook_save_slot() then once("saves","saved games not hooked: dvar functions unavailable");return false end
+    hook(K1,"savedEntries",function(original)
+        return function(...)
+            listing=true
+            local result=pack(pcall(original,...))
+            listing=false
+            if not result[1] then error(result[2],0) end
+            local rows=result[2]
+            local mode,word=saved_lake()
+            local listed=type(rows)=="table" and K1.enabled and in_frontend()==true
+            local place=listed and ashes_place()
+            if place then keep_listed(ASHES_PLACE,place) end
+            local row=mode and listed and lake_save_row(mode)
+            if row then
+                local at=1
+                for index,entry in ipairs(rows) do
+                    if type(entry)=="table" and entry.map==MAP then at=index+1 end
+                end
+                table.insert(rows,at,row)
+                keep_listed(SAVE_SLOT,word)
+                once("saverow","saved game listed as "..row.label.." ("..word..")")
+            end
+            return unpack(result,2,result.n)
+        end
+    end)
+    -- When Kronos fills the list again it looks for the row that was selected by
+    -- map and mode, which the lake shares with Ashes.
+    if type(rawget(K1,"selectRetailSave"))=="function" then
+        local selected={}
+        hook(K1,"selectRetailSave",function(original)
+            return function(controller,index,...)
+                local screen=rawget(K1,"retailSaveHooks")
+                local rows=type(screen)=="table" and type(screen.rows)=="table" and screen.rows[controller]
+                local row=type(rows)=="table" and rows[index]
+                if row and row.map==MAP and screen.preparing and selected[controller]~=nil then
+                    for other,entry in ipairs(rows) do
+                        if entry.map==MAP and (entry.bwl_lake~=nil)==selected[controller] then index=other;row=entry end
+                    end
+                end
+                local result=pack(original(controller,index,...))
+                if result[1]==true and row then
+                    if row.map==MAP then selected[controller]=row.bwl_lake~=nil else selected[controller]=nil end
+                end
+                return unpack(result,1,result.n)
+            end
+        end)
+    end
+    hook(K1,"resumeEntry",function(original)
+        return function(entry,...)
+            if type(entry)~="table" or entry.map~=MAP then return original(entry,...) end
+            local lake=entry.bwl_lake
+            -- Kronos adds its configured test bots inside this call.
+            local bots=rawget(G,"__kronosBotsAdded")
+            if lake then
+                if saved_lake()~=lake then
+                    log("the lake save changed after it was listed")
+                    if type(K1.saveError)=="function" then
+                        K1.saveError("This saved-game entry changed. Open Continue Saved Game again.")
+                    end
+                    return false
+                end
+                entry={map=MAP,gt=lake,record=entry.record,label=entry.label}
+                resuming=lake
+                rawset(G,"__kronosBotsAdded",true)
+            end
+            local result=pack(pcall(original,entry,...))
+            if lake then resuming=nil;rawset(G,"__kronosBotsAdded",bots) end
+            if not result[1] then error(result[2],0) end
+            local request=rawget(K1,"nativeResume")
+            if result[2]~=true or type(request)~="table" or request.map~=MAP or request.gt~=entry.gt then
+                return unpack(result,2,result.n)
+            end
+            local prefix=type(request.command)=="string" and string.match(request.command,"^(.-)xpartygo$")
+            if lake then
+                request.bwl_lake=true
+                -- The match reads the save file its slot names, so ours goes in now.
+                if not prefix or not A.write_slot(SAVE_SLOT) then
+                    log("saved lake match not started: own slot "..tostring(A.own_slot())..", command "..tostring(request.command))
+                    if type(K1.cancelNativeResume)=="function" then
+                        K1.cancelNativeResume(request,"The Blackwater Lake saved launch command is unavailable.",true)
+                    end
+                    return false
+                end
+                request.command=lake_command(prefix)
+                log("resuming the saved lake match in "..lake..", slot "..SAVE_SLOT)
+                -- Kronos cuts log lines at about 180 characters.
+                for i=1,#request.command,120 do log("launch command: "..string.sub(request.command,i,i+119)) end
+            elseif prefix then
+                local place=entry.gt==ASHES_MODE and ashes_place() or nil
+                local command=ashes_command(prefix,place)
+                if command then request.command=command end
+                log("resuming a stock Ashes save in "..tostring(entry.gt)..", location "
+                    ..(place or entry.gt==ASHES_MODE and "not known" or "not needed"))
+            end
+            return unpack(result,2,result.n)
+        end
+    end)
+    -- The game's own save writes an empty file before the first round is over, and
+    -- Kronos ends the match with it. The slot itself is the match script's part.
+    hook(K1,"dispatchSave",function(original)
+        return function(...)
+            if K1.savePending or K1.saveDispatch then return original(...) end
+            if lake_match() then
+                if A.save_refused() then return false end
+            elseif A.own_slot() and dvar_text("ui_mapname")==MAP and in_frontend()==false then
+                -- Every other start sets its own slot; this match would replace the lake save.
+                return A.refuse_save("The Ashes of the Damned save could not be prepared. The match has not been ended.")
+            end
+            local place=not lake_match() and in_frontend()==false and dvar_text("ui_mapname")==MAP
+                and dvar_text(CONTEXT_KEY)==ASHES_MODE and dvar_text(POI_KEY)
+            local result=pack(original(...))
+            if result[1]==true and place and ASHES_PLACES[place] then
+                keep_listed(ASHES_PLACE,place)
+                log("Ashes Survival save made at "..place)
+            end
+            return unpack(result,1,result.n)
+        end
+    end)
+    A.save_owner=K1
+    once("saves","saved games hooked")
+    return true
+end
+A.install_saves=install_saves
+pcall(install_saves)
+-- [blackwater save end]
 
 local function install()
     if A.installed then return true end
@@ -568,7 +923,16 @@ local function install()
     end)
     local function lake_row()
         local request=state.request
-        if type(request)=="table" and request.blackwater_lake==true then return ROW_OF[request.id],request.id,request end
+        if type(request)=="table" then
+            if request.blackwater_lake==true then return ROW_OF[request.id],request.id,request end
+            return
+        end
+        -- 1.1: the lobby of a saved lake match.
+        local K1=rawget(G,"KRONOS_RETAIL_K1")
+        local resume=type(K1)=="table" and rawget(K1,"nativeResume")
+        if type(resume)=="table" and resume.bwl_lake==true and SAVE_ROWS[resume.gt] then
+            return SAVE_ROWS[resume.gt],"saved "..resume.gt,{record={asset=resume.asset}}
+        end
     end
     -- The lobby's game type, as the mode line reads it.
     local function lobby_gametype(controller)
@@ -754,6 +1118,8 @@ if type(K)=="table" and type(K.onRequire)=="function" then
         if not A.map_lookup_hooked then pcall(hook_map_lookup) end
         pcall(hook_hud)
         pcall(wrap_csm)
+        pcall(wrap_csm_save)
+        pcall(install_saves)
         if not A.installed then try_install() end
     end)
 end

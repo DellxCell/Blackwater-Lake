@@ -1,4 +1,4 @@
-// Blackwater Lake Survival 1.0 (Kronos mod mods/blackwater_lake). Lake pump, power lever and cabin services.
+// Blackwater Lake Survival 1.1 (Kronos mod mods/blackwater_lake). Lake pump, power lever and cabin services.
 // Only the Firefly/zone_lakefront selection activates this script, apart
 // from the diagnostic-only Nuked probe below.
 // The native Survival main, round logic, spawning, box and purchases run once.
@@ -28,8 +28,9 @@ autoexec bwl_register()
     if ( !bwl_selected() )
         return;
 
-    nengine_store_set( "blackwater_lake", "version", "1.0" );
+    nengine_store_set( "blackwater_lake", "version", "1.1" );
     bwl_route_record();
+    bwl_saved_power();
     nengine_store_set( "blackwater_lake", "spawned", 0 );
     nengine_store_set( "blackwater_lake", "truck_status", "not_started" );
     nengine_store_set( "blackwater_lake", "pap_status", "not_started" );
@@ -103,7 +104,7 @@ autoexec bwl_mantis_probe_register()
 {
     if ( getdvar( "mapname" ) != "zm_sat_mantis" && getdvar( "ui_mapname" ) != "zm_sat_mantis" )
         return;
-    nengine_store_set( "blackwater_lake", "mantis_probe_version", "1.0" );
+    nengine_store_set( "blackwater_lake", "mantis_probe_version", "1.1" );
     nengine_store_set( "blackwater_lake", "mantis_probe", "registered" );
     nengine_store_save( "blackwater_lake", "mantis_probe" );
     level callback::add( #"player_spawned", &bwl_mantis_probe_spawned );
@@ -1708,6 +1709,12 @@ function bwl_lake_power()
     nengine_store_set( "blackwater_lake", "lake_cylinders_native", level.bwl_lake.cyl_native );
     nengine_store_set( "blackwater_lake", "lake_cylinders_spawned", level.bwl_lake.cyl_spawned );
     nengine_store_save( "blackwater_lake", "runtime" );
+    if ( level.bwl_saved_power )
+    {
+        bwl_lake_fallback( "saved_power" );
+        level namespace_60b3bdcc70f79fc6::function_36488e0e5a90d20f( "power_lakefront" );
+        return;
+    }
     bwl_lake_prepare_infestation();
 }
 
@@ -3615,4 +3622,23 @@ function bwl_route_record()
     nengine_store_set( "blackwater_lake", "route_helper_csm_before", isdefined( level.bwl_route_helper_csm_before ) ? level.bwl_route_helper_csm_before : -1 );
     nengine_store_set( "blackwater_lake", "route_helper_csm_status", isdefined( level.bwl_route_helper_csm_status ) ? level.bwl_route_helper_csm_status : "none" );
     nengine_store_set( "blackwater_lake", "route_helper_session", isdefined( level.bwl_route_helper_session ) ? level.bwl_route_helper_session : -1 );
+}
+
+// 1.1: the native save does not know the lake's pump and lever. The entry of the
+// lake save in Kronos' list (zm_blackwater_lake_save.gsc) ends in _power when it
+// was made with the power on. When the game has loaded that save, the lake starts
+// with its power on instead of the infested pump.
+function bwl_saved_power()
+{
+    level.bwl_saved_power = 0;
+    if ( function_8eee0591fd5c5449() && getdvar( @"hash_a29c4a22748b998f", "" ) == "blackwater_lake" )
+    {
+        entries = strtok( getdvar( "kronos_bo6_var", "" ), ";" );
+        for ( i = 0; i < entries.size; i++ )
+        {
+            if ( entries[ i ] == "blackwater_lake=survival_power" || entries[ i ] == "blackwater_lake=cursed_power" )
+                level.bwl_saved_power = 1;
+        }
+    }
+    nengine_store_set( "blackwater_lake", "saved_power", level.bwl_saved_power );
 }
